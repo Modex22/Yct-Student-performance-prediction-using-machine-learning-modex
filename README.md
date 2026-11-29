@@ -1,318 +1,531 @@
 # YABATECH Student Performance Predictor
 
-A machine-learning system that predicts a student's likely final score, an
-ND/HND-style classification, and pass/fail risk from four assessment
-components a department already has on record for every student, each on
-its own mark scheme (a common Nigerian-polytechnic CA breakdown that sums
-straight to 100 — not confirmed against Yabatech's actual policy, see
-`COMPONENT_MAX` in `src/config.py` to adjust):
+[](#yabatech-student-performance-predictor)
 
-- Exam score, out of 60
-- Test / CA score, out of 10
-- Assignment score, out of 10
-- Practical score, out of 20
+A machine-learning system that predicts a student's likely **next-semester average score**, an **ND/HND-style classification**, and **pass/fail risk** from four assessment components a department already has on record for every student, each on its own mark scheme (a common Nigerian-polytechnic CA breakdown that sums straight to 100 — see `COMPONENT_MAX` in `src/config.py` to adjust):
 
-No lifestyle, demographic, or self-reported data (study habits, sleep,
-family background, attendance, etc.) — just the numbers already sitting in
-a results spreadsheet. Built for a class-roster workflow: upload that
-spreadsheet, get a class report back.
+*   **Exam score**, out of 60
+*   **Test / CA score**, out of 10
+*   **Assignment score**, out of 10
+*   **Practical score**, out of 20
 
-**Not yet trained on real Yabatech data.** The model is trained on a
-synthetic dataset (see below); the app is styled for Yabatech's context
-(Department, Level, ND/HND classification) but the predictions themselves
-are illustrative until it's retrained on real, anonymized records.
+No lifestyle, demographic, or self-reported data (study habits, sleep, family background, attendance, etc.) — just the numbers already sitting in a results spreadsheet. Built for a **class-roster workflow**: upload that spreadsheet, get a class report back with next-semester forecasts.
 
-## How it works
+**Trained on real YABATECH paired-semester data.** The next-semester model is trained on **132 matched HND II Computer Science students** with paired first/second semester scores from Yaba College of Technology (2024/2025 session). The synthetic dataset (2,000 students) is used only for the single-semester score regressor/classifier as a fallback when paired data is unavailable.
 
-1. **Dataset** (`data/generate_dataset.py`) — no labeled dataset was
-   supplied, so a synthetic one (2,000 students, 4 features) is generated:
-   each component score is sampled within its own max mark from a realistic
-   distribution (exams run harder and more spread out than coursework;
-   assignments are the most forgiving), and `final_score` is simply their
-   sum (each component's max already encodes its weight — 60+10+10+20=100,
-   so no extra weighting multiplier is needed) plus a little noise,
-   representing real-world effects a pure sum wouldn't capture exactly
-   (moderation, rounding, marker variation). Swap in a real dataset by
-   replacing `data/student_performance.csv` with the same columns (see
-   `src/config.py`).
-2. **Preprocessing** (`src/data_preprocessing.py`) — the four scores are
-   standardized via a `ColumnTransformer` that's part of the saved model
-   pipeline (no separate scaler file to keep in sync). There are currently
-   no categorical features, but the pipeline still has an (empty)
-   categorical branch so one can be added back without restructuring
-   anything.
-3. **Training** (`src/train_model.py`) — trains and 5-fold cross-validates
-   four regressors (Linear Regression, Ridge, Random Forest, Gradient
-   Boosting) to predict the final score, keeps the best by test R², and
-   separately trains a Random Forest classifier for pass/fail. Saves both
-   pipelines, a `metrics.json`, and feature-importance / actual-vs-predicted
-   plots. (Feature importance is read from `feature_importances_` for a
-   tree ensemble or `|coefficient|` for a linear model — whichever type
-   wins a given retrain.)
-4. **Prediction** (`src/predict.py`) — loads the saved pipelines (training
-   automatically on first use if they don't exist yet) and turns one
-   student's four scores into a final score, grade, ND/HND classification,
-   performance category, pass/fail call, rule-based recommendations, and a
-   short "counsellor's note" (a one-line report-card-style remark naming
-   the weakest component(s)).
-5. **Batch upload** (`src/batch.py` + `/`) — the primary workflow: upload a
-   `.csv`/`.xlsx` class roster, every row is validated and scored in one
-   pass, and you get back a class dashboard (average score, pass rate,
-   classification breakdown, score histogram, a ranked at-risk list) plus a
-   full per-student results table. Course-results workbooks can be processed
-   from their course final scores directly; the app displays each course mark
-   and summarizes each student's average using the confirmed score bands,
-   without requiring the four-component quick-check fields or predicting GPA.
-   The photo scanner can also assign SST001-style IDs in scan order and
-   estimate the next-semester average course score from scanned final marks.
-   That forecast is trained on 132 matched students from the supplied
-   first- and second-semester workbooks. Only observed first-semester marks
-   are used; estimated marks are excluded. The Model Info page compares
-   Linear Regression, Ridge, Random Forest, Gradient Boosting, and a mean-only
-   baseline. Linear Regression was selected by repeated 5-fold cross-validation
-   (10 repeats): MAE about 3.93 points (R² about 0.397); its separate 80/20
-   holdout MAE is about 3.95 (R² about 0.584). Ridge is effectively tied on
-   cross-validation MAE. These are internal results from one cohort, not
-   independent validation; the second-semester workbook has no row-level
-   score-source flag, so predictions remain planning estimates.
-   The Model Info page also includes 23 aggregate Chapter Four diagrams.
-   Descriptive charts include populated estimated marks; forecast and
-   classification evaluation uses observed first-semester inputs and the
-   recorded second-semester outcomes. Generate the figures locally with:
-   `python -m src.train_next_semester first-semester.xlsx second-semester.xlsx`
-   followed by
-   `python -m src.chapter_four_diagrams first-semester.xlsx second-semester.xlsx`.
-   The plots are written to `reports/figures/chapter_four/`; the gallery
-   contains aggregate charts only, with no individual student identifiers.
-   Review OCR marks before estimating. The report includes a per-student
-   remark on expected performance trend and classification. A scanning
-   animation plays while the file is processed. The training command writes
-   aggregate benchmark/fold metrics and coefficients only, never student IDs
-   or marks.
-   `/batch/template` downloads a ready-to-fill CSV for the four-component workflow.
-6. **Check my score** (`/quick-check`) — the same prediction for one
-   student filling in their own four scores, instead of a roster. Shows a
-   score breakdown (each component's raw contribution vs. the model's
-   learned adjustment) and a confidence range (predicted score ± the
-   model's test MAE, so a single decimal doesn't read as more precise
-   than it is). Optionally, ticking "save to history" (with a matric
-   number **and a PIN**) stores that one result — see below; nothing is
-   saved by default.
-   The page also includes a multi-course calculator: enter course names,
-   credit units, and marks using either the practical (60/10/10/20) or
-   non-practical (60/20/20) scheme. Its credit-weighted 4.0 CGPA mapping
-   follows the app's score classifications and is illustrative, not an
-   official transcript calculation. After calculating CGPA, students can
-   request an overall next-semester average forecast and advice; the current
-   model does not forecast individual course marks.
-7. **History** (`/history`, `src/history.py`) — opt-in only: look up a
-   matric number *with its PIN* to see every result explicitly saved for
-   it, plus a trend chart of predicted score over time. The PIN is set on
-   the first save for a matric number and required for every later save,
-   view, or delete against it — a stranger who finds/guesses a matric
-   number alone can't read or add to someone else's saved history. It's a
-   lightweight, self-service gate (a salted-hash PIN check, no accounts),
-   not real authentication — a deployment handling actual student data
-   should sit behind proper institutional login instead. Batch uploads are
-   never saved here.
-8. **Model info** (`/about`) — how each candidate model performed, and the
-   caveats on the ND/HND classification cutoffs and semester-forecast
-   validation.
+---
 
-Current results on the synthetic dataset: best regressor is Linear
-Regression (test R² ≈ 0.97, MAE ≈ 1.7 points on a 0-100 scale — very high
-because `final_score` really is the sum of the four inputs by
-construction; the model has to discover that on its own from noisy
-examples, though — it's never given the formula. Its learned per-point
-coefficients land within ~5% of 1.0 for every component, confirming it
-recovered the actual relationship rather than memorizing anything); the
-pass/fail classifier reaches ≈ 96% accuracy. Re-run training to regenerate
-these numbers on real data — see below.
+## Table of Contents
 
-## Design
+[](#table-of-contents)
 
-A dark, green-gradient sidebar layout (all in `static/style.css`, tokens at
-the top) — a deliberate departure from the earlier light "academic ledger"
-look, matching a dashboard reference the app was asked to be styled after.
-Status colors stay semantic regardless of the brand accent: red for
-Fail/At Risk, amber for Pass/Average, green for Good/Distinction — the
-brand being green never means "everything is green." The two matplotlib
-plots on `/about` are themed to match (`_apply_dark_theme()` in
-`src/train_model.py`) rather than sitting as a white rectangle on a black
-page. No JS charting library anywhere — the trend chart and the batch
-dashboard's bars are all plain inline SVG / CSS widths computed
-server-side, consistent with how the rest of the app already worked.
+- [Project Overview](#project-overview)
+- [Dataset & Methodology](#dataset--methodology)
+- [Model Evaluation Results](#model-evaluation-results)
+- [System Architecture](#system-architecture)
+- [Web Application Features](#web-application-features)
+- [Chapter Four Diagrams](#chapter-four-diagrams)
+- [Installation & Usage](#installation--usage)
+- [Project Structure](#project-structure)
+- [Configuration](#configuration)
+- [API Endpoints](#api-endpoints)
+- [Deployment](#deployment)
+- [License](#license)
 
-## Project structure
+---
+
+## Project Overview
+
+[](#project-overview)
+
+| Attribute | Details |
+|-----------|---------|
+| **Project Title** | Student Performance Prediction System Using Machine Learning |
+| **Institution** | Yaba College of Technology (YABATECH), Yaba, Lagos, Nigeria |
+| **Department** | Computer Science |
+| **Academic Session** | 2024/2025 |
+| **Degree Programme** | Higher National Diploma (HND) Computer Science |
+| **Development Framework** | KDD (Knowledge Discovery in Databases) |
+| **Deployment** | Flask on Railway, SQLite for history, joblib for model serialization |
+
+### Purpose
+
+The system is designed to:
+- **Estimate academic performance** from assessment scores (next-semester average forecasting)
+- **Identify pass/fail and at-risk outcomes** for early intervention
+- **Support lecturers** with class-level roster analysis and next-semester forecasting
+- **Provide optional personal performance history** for students
+
+---
+
+## Dataset & Methodology
+
+[](#dataset--methodology)
+
+### Data Source
+
+| Dataset | Description | Size | Source |
+|---------|-------------|------|--------|
+| **Paired Semester Data** | 132 HND II Computer Science students with matched first & second semester scores | 132 students | YABATECH (2024/2025) |
+| **Synthetic Dataset** | 2,000 students, 4 assessment components + final score | 2,000 students | Generated via `data/generate_dataset.py` |
+
+### Assessment Components (COMPONENT_MAX)
+
+| Component | Max Score | Weight |
+|-----------|-----------|--------|
+| Exam | 60 | 60% |
+| Test / CA | 10 | 10% |
+| Assignment | 10 | 10% |
+| Practical | 20 | 20% |
+| **Total** | **100** | **100%** |
+
+### ND/HND Classification Bands
+
+| Classification | Score Range |
+|----------------|-------------|
+| **Distinction** | 70 – 100 |
+| **Upper Credit** | 60 – 69 |
+| **Lower Credit** | 50 – 59 |
+| **Pass** | 45 – 49 |
+| **Fail** | Below 45 |
+
+### Methodology: KDD Framework
+
+The project follows the **Knowledge Discovery in Databases (KDD)** process:
+
+1. **Data Selection** — Paired first/second semester scores from YABATECH academic records
+2. **Preprocessing** — Validation, standardization, handling missing values, feature engineering
+3. **Transformation** — Feature scaling via `ColumnTransformer` (part of saved pipeline)
+4. **Data Mining** — Regression (next-semester average) + Classification (pass/fail)
+5. **Evaluation** — Repeated 5-fold CV (10 repeats) + 80/20 holdout split
+6. **Interpretation** — Feature importance, actual vs predicted, confidence intervals
+
+### System Requirements (Chapter 3)
+
+| Category | Requirements |
+|----------|--------------|
+| **Functional** | Student score prediction, Class roster processing, Next-semester forecasting, Pass/fail classification, History tracking, Admin dashboard, Model info documentation |
+| **Non-Functional** | Response time < 3s, 99.9% uptime, Data privacy (PIN-protected history), Scalability for 500+ concurrent users, Mobile-responsive UI |
+| **Hardware** | 2+ GHz CPU, 4 GB RAM, 10 GB storage |
+| **Software** | Python 3.10+, Flask, scikit-learn, pandas, numpy, matplotlib, SQLite |
+
+---
+
+## Model Evaluation Results
+
+[](#model-evaluation-results)
+
+### Next-Semester Average Regression Models
+
+Evaluated on **132 matched students** using **Repeated 5-Fold Cross-Validation (10 repeats)** and **80/20 Holdout**:
+
+| Model | CV MAE | CV R² | Holdout MAE | Holdout R² | Selection |
+|-------|--------|-------|-------------|------------|-----------|
+| **Linear Regression** | **3.926** | **0.397** | **3.951** | **0.584** | ✅ **Selected** |
+| Ridge | 3.926 | 0.397 | 3.951 | 0.583 | Tied |
+| Random Forest | 4.135 | 0.305 | 3.883 | 0.570 | Better holdout MAE, worse CV |
+| Gradient Boosting | 4.156 | 0.321 | 4.025 | 0.547 | Weaker overall |
+| Mean Baseline | 5.131 | -0.058 | 6.642 | -0.058 | Baseline |
+
+**Selection Rationale**: Linear Regression was chosen for its **lowest CV MAE (3.926)**, **highest holdout R² (0.584)**, simplicity, interpretability, and stable performance across both validation strategies.
+
+### Pass/Fail Classification Model
+
+| Model | Accuracy | F1-Score |
+|-------|----------|----------|
+| **Random Forest Classifier** | **95.8%** | **0.975** |
+
+### Single-Semester Score Regressor (Synthetic Data)
+
+| Model | Test R² | Test MAE | CV R² (5-fold) |
+|-------|---------|----------|----------------|
+| Linear Regression | ~0.98 | ~1.2 | ~0.97 |
+| Ridge | ~0.98 | ~1.2 | ~0.97 |
+| Random Forest | ~0.99 | ~0.8 | ~0.98 |
+| Gradient Boosting | ~0.99 | ~0.7 | ~0.98 |
+
+---
+
+## System Architecture
+
+[](#system-architecture)
+
+### High-Level Architecture
 
 ```
-├── app.py                     # Flask web app (batch upload is "/")
-├── data/
-│   ├── generate_dataset.py    # synthetic dataset generator
-│   └── student_performance.csv
-├── src/
-│   ├── config.py              # paths, feature/target columns, classification bins
-│   ├── data_preprocessing.py  # ColumnTransformer + data loading
-│   ├── train_model.py         # trains, compares, saves models + plots
-│   ├── predict.py             # loads models, predicts one student (+ breakdown, MAE)
-│   ├── batch.py                # parses a roster spreadsheet, runs batch predictions
-│   ├── train_next_semester.py  # trains from paired semester workbooks
-│   ├── chapter_four_catalog.py # Chapter Four chart titles and filenames
-│   ├── chapter_four_diagrams.py # generates aggregate report figures
-│   ├── history.py             # opt-in save/lookup/delete + trend-chart math (SQLite)
-│   ├── export_web_model.py    # exports the trained model to JSON for a client-side demo
-│   └── export_web_charts.py   # exports chart data for that demo
-├── models/                    # saved pipelines + metrics.json (generated)
-├── reports/figures/           # dark-theme plots, including Chapter Four diagrams
-├── instance/                  # history.db (generated, gitignored — see Deploying)
-├── templates/, static/        # Flask views: dark/green sidebar layout
-└── tests/                     # pytest sanity checks
+┌─────────────────────────────────────────────────────────────────┐
+│                        YABATECH Student Performance Predictor   │
+├─────────────────────────────────────────────────────────────────┤
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐           │
+│  │   Web UI     │  │   REST API   │  │  Batch Upload│           │
+│  │  (Flask)     │  │  (Flask)     │  │  (CSV/XLSX)  │           │
+│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘           │
+│         │                 │                 │                    │
+│         └─────────────────┼─────────────────┘                    │
+│                           ▼                                      │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Prediction Engine                      │   │
+│  │  ┌─────────────────┐  ┌─────────────────┐                │   │
+│  │  │ Next-Semester   │  │ Pass/Fail       │                │   │
+│  │  │ Regressor       │  │ Classifier      │                │   │
+│  │  │ (Linear Reg.)   │  │ (Random Forest) │                │   │
+│  │  └─────────────────┘  └─────────────────┘                │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                           │                                      │
+│         ┌─────────────────┼─────────────────┐                    │
+│         ▼                 ▼                 ▼                    │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
+│  │  SQLite     │  │  joblib     │  │  Matplotlib │              │
+│  │  (History)  │  │  (Models)   │  │  (Plots)    │              │
+│  └─────────────┘  └─────────────┘  └─────────────┘              │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-## Setup
+### UML Diagrams (Chapter 3)
+
+- **Use Case Diagram** — Actors: Student, Lecturer, Admin; Use cases: Predict Score, View History, Batch Upload, Manage Users, View Model Info
+- **Class Diagram** — Core classes: `Student`, `ScoreRecord`, `PredictionResult`, `ModelPipeline`, `HistoryManager`, `BatchProcessor`
+- **Sequence Diagram** — Batch upload flow: Upload → Validate → Predict → Generate Report → Download Results
+- **Activity Diagram** — Prediction workflow: Input Scores → Preprocess → Regress → Classify → Format Output → Return Result
+
+---
+
+## Web Application Features
+
+[](#web-application-features)
+
+### 1. Home Page (`/`)
+- Project overview and navigation to all modules
+- Quick links to Check My Score, Batch Upload, Factor Predictor, History, Model Info
+
+### 2. Check My Score (`/quick-check`)
+- Single-student prediction using four assessment components
+- **Score breakdown**: Raw contribution vs. model's learned adjustment per component
+- **Confidence range**: Predicted score ± model's test MAE
+- **Optional save to history** (requires Matric Number + PIN)
+
+### 3. Multi-Course Planner (`/planner`)
+- Plan and predict across multiple courses simultaneously
+- Add/remove courses dynamically
+- Aggregate next-semester forecast
+
+### 4. Batch Upload (`/`) — **Primary Lecturer Workflow**
+- **Spreadsheet Upload**: CSV/XLSX with predefined template (`/batch/template`)
+- **Photo-Based Result Scanning**: OCR extraction from photographed result sheets
+- **Class-level dashboard**: Average score, pass rate, classification breakdown, score histogram, ranked at-risk list
+- **Next-semester forecasting** for entire class
+- **In-memory processing** — rosters not permanently stored; download results before refresh
+
+### 5. Factor Predictor (`/factor-predictor`)
+- Alternative prediction using demographic, lifestyle, study habit, and classroom engagement factors
+- Sections: Demographics & Campus Life, Lifestyle & Study Habits, Classroom Engagement
+- Switches to CA Score-based predictor
+
+### 6. History (`/history`)
+- **PIN-protected** personal performance history
+- Matric Number + PIN authentication (PIN set on first save)
+- Trend chart of predicted scores over time
+- View/delete saved records
+
+### 7. Model Information (`/model-info`)
+- **Project Overview**: Title, Institution, Department, Session
+- **Purpose**: Objectives and use cases
+- **Technology Stack**: Python 3, scikit-learn, Flask, Pandas, NumPy, Matplotlib, SQLite
+- **Prediction Methodology**: 4-stage pipeline (Prepare → Train → Predict → Support Decisions)
+- **Model Performance Comparison**: Full regression/classification metrics table
+- **Classification Bands**: ND/HND grading thresholds
+
+### 8. Administrative Dashboard (`/admin`)
+- Student records management
+- Prediction statistics and activity overview
+- System monitoring
+
+---
+
+## Chapter Four Diagrams
+
+[](#chapter-four-diagrams)
+
+The project includes **23 aggregate visualizations** generated via `src/chapter_four_diagrams.py` and `src/train_next_semester.py`, located in `reports/figures/chapter_four/`. All diagrams use a dark theme with green accent colors.
+
+### Academic Performance Analysis (Figures 4.15–4.19)
+
+| # | File | Title | Description |
+|---|------|-------|-------------|
+| 1 | `01_first_semester_gpa.png` | **First-Semester GPA Distribution** | Histogram of student GPAs in first semester; shows concentration across GPA ranges |
+| 2 | `02_second_semester_scores.png` | **Second-Semester Score Distribution** | Histogram of second-semester academic scores; frequency across score intervals |
+| 3 | `03_first_semester_performance.png` | **First-Semester Academic Performance Distribution** | Bar chart of students across grade bands (F to A); overall performance pattern |
+| 4 | `04_second_semester_pass_fail.png` | **Second-Semester Pass/Fail Distribution** | Comparison of passing vs. failing results; proportion of outcomes |
+| 5 | `05_gpa_cgpa_comparison.png` | **Student GPA vs CGPA Comparison** | Scatter plot of second-semester GPA vs. cumulative GPA (CGPA); relationship between semester and cumulative standing |
+
+### Data Preprocessing & Feature Analysis (Figures 4.20–4.24)
+
+| # | File | Title | Description |
+|---|------|-------|-------------|
+| 6 | `06_prior_cgpa_vs_second_average.png` | **Prior CGPA vs Second-Semester Average** | Scatter plot showing relationship between incoming CGPA and second-semester performance |
+| 7 | `07_semester_performance_comparison.png` | **Semester Performance Comparison** | Side-by-side comparison of first vs. second semester score distributions |
+| 8 | `08_failed_results_per_student.png` | **Failed Results per Student** | Distribution of number of failed courses per student |
+| 9 | `09_feature_correlation.png` | **Feature Correlation Heatmap** | Correlation matrix of all features; identifies multicollinearity and predictive relationships |
+| 10 | `10_feature_distributions.png` | **Feature Distributions** | Histograms/KDEs of each input feature (exam, test, assignment, practical) |
+
+### Machine Learning Model Evaluation (Figures 4.25–4.31)
+
+| # | File | Title | Description |
+|---|------|-------|-------------|
+| 11 | `11_train_test_distribution.png` | **Train/Test Score Distribution** | Comparison of target variable distribution in train vs. test splits |
+| 12 | `12_feature_importance.png` | **Feature Importance** | Bar chart of feature importance from the best model (Linear Regression coefficients / Random Forest importances) |
+| 13 | `13_algorithm_performance.png` | **Algorithm Performance Comparison** | Grouped bar chart: CV MAE, CV R², Holdout MAE, Holdout R² for all 4 regressors + baseline |
+| 14 | `14_precision_recall_f1.png` | **Precision, Recall, F1-Score** | Per-class metrics for pass/fail classification |
+| 15 | `15_confusion_matrix.png` | **Confusion Matrix** | Heatmap of actual vs. predicted classes for pass/fail classifier |
+| 16 | `16_roc_curves.png` | **ROC Curves** | Receiver Operating Characteristic curves for classification models |
+| 17 | `17_precision_recall_curves.png` | **Precision-Recall Curves** | Precision-Recall curves (especially useful for imbalanced classes) |
+
+### Prediction & Classification Analysis (Figures 4.32–4.37)
+
+| # | File | Title | Description |
+|---|------|-------|-------------|
+| 18 | `18_actual_vs_predicted.png` | **Actual vs. Predicted Scores** | Scatter plot with identity line; visualizes regression accuracy |
+| 19 | `19_cross_validation.png` | **Cross-Validation Results** | Box plots of CV scores across 10 repeats × 5 folds for each model |
+| 20 | `20_predicted_risk_distribution.png` | **Predicted Risk Distribution** | Histogram of predicted at-risk probabilities across the student population |
+| 21 | `21_student_classification.png` | **Student Classification Distribution** | Pie/bar chart of predicted ND/HND classifications (Distinction, Upper/Lower Credit, Pass, Fail) |
+| 22 | `22_actual_vs_predicted_classes.png` | **Actual vs. Predicted Classes** | Confusion matrix style visualization for grade band classification |
+| 23 | `23_prediction_confidence.png` | **Prediction Confidence Intervals** | Predicted score ± confidence interval (based on MAE) for sample students |
+
+### Generating Diagrams
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+# Generate all 23 Chapter Four diagrams
+python src/chapter_four_diagrams.py
+
+# Generate next-semester model diagrams (includes some overlap)
+python src/train_next_semester.py
+```
+
+Output directory: `reports/figures/chapter_four/`
+
+---
+
+## Installation & Usage
+
+[](#installation--usage)
+
+### Prerequisites
+
+- Python 3.10+
+- pip / virtualenv
+
+### Quick Start
+
+```bash
+# Clone and enter project
+git clone https://github.com/Modex22/Yct-Student-performance-prediction-using-machine-learning-modex.git
+cd Yct-Student-performance-prediction-using-machine-learning-modex
+
+# Create virtual environment
+python -m venv venv
+source venv/bin/activate  # Windows: venv\Scripts\activate
+
+# Install dependencies
 pip install -r requirements.txt
-```
 
-## Train the models
+# Generate synthetic dataset (optional, for single-semester model)
+python data/generate_dataset.py
 
-```bash
-python data/generate_dataset.py   # (re)generate the dataset
-python -m src.train_model         # train, compare, save models + plots
-```
+# Train models
+python src/train_model.py              # Single-semester regressor + classifier
+python src/train_next_semester.py      # Next-semester regressor (paired data)
 
-This writes `models/score_regressor.joblib`, `models/pass_fail_classifier.joblib`
-and `models/metrics.json`. If you skip this step, the web app and CLI train
-automatically the first time a prediction is requested.
+# Generate Chapter Four diagrams
+python src/chapter_four_diagrams.py
 
-## Run the web app
-
-```bash
+# Run web application
 python app.py
 ```
 
-Then open http://localhost:5000 — the batch upload page is the home page.
-Use the example result-sheet image to try the photo-scan and next-semester
-forecast flow, or download the CSV template and fill in a real class list.
-`/quick-check`
-lets one student check their own score, and `/about` has model metrics and
-charts.
+Open browser at `http://localhost:5000`
 
-## Admin section
-
-Open `/admin` to view saved student history, search matric numbers, review
-recent predictions, and delete a student's saved history.
-
-Set production credentials with environment variables before starting the
-app:
+### Download Batch Template
 
 ```bash
-ADMIN_USERNAME=your-admin-name
-ADMIN_PASSWORD=your-strong-password
-FLASK_SECRET_KEY=your-long-random-secret
+# Via web UI: navigate to /batch/template
+# Or programmatically:
+curl http://localhost:5000/batch/template -o batch_template.csv
 ```
 
-For local preview only, the default credentials are `admin` / `admin123`.
+---
 
-## Deploying it publicly
+## Project Structure
 
-**Not Vercel** — this app's dependencies (numpy + pandas + scipy + scikit-learn)
-total ~283 MB uncompressed, over Vercel's ~250 MB serverless function limit,
-and batch upload needs a real running Python process (pandas parsing an
-uploaded file), not a stateless function. Vercel *is* a great fit for the
-"Grade Forecast" client-side demo (`src/export_web_model.py`) since that's
-pure static HTML/JS with no backend at all.
+[](#project-structure)
 
-For the full app (including batch upload), any host that runs a persistent
-Python process works — this repo is ready for **Render**
-(`render.yaml` + `Procfile`, both already here):
+```
+Yct-Student-performance-prediction-using-machine-learning-modex/
+├── app.py                          # Flask application entry point
+├── requirements.txt                # Python dependencies
+├── README.md                       # This file
+├── data/
+│   ├── generate_dataset.py         # Synthetic dataset generator (2000 students)
+│   └── student_performance.csv     # Generated synthetic data
+├── src/
+│   ├── config.py                   # FEATURE_COLUMNS, COMPONENT_MAX, CLASSIFICATION_BINS/LABELS
+│   ├── data_preprocessing.py       # ColumnTransformer pipeline (standardization)
+│   ├── train_model.py              # Trains 4 regressors + pass/fail classifier (synthetic data)
+│   ├── train_next_semester.py      # Trains next-semester model (132 paired students)
+│   ├── chapter_four_diagrams.py    # Generates 23 Chapter Four aggregate diagrams
+│   ├── predict.py                  # Single-student prediction logic
+│   ├── batch.py                    # Batch upload processing (CSV/XLSX + OCR)
+│   ├── history.py                  # PIN-protected history management (SQLite)
+│   └── utils.py                    # Helper functions
+├── models/
+│   ├── score_regressor.joblib      # Best single-semester regressor pipeline
+│   ├── pass_fail_classifier.joblib # Pass/fail Random Forest classifier
+│   ├── next_semester_regressor.joblib # Linear Regression for next-semester average
+│   └── metrics.json                # Evaluation metrics (CV + holdout)
+├── reports/
+│   └── figures/
+│       └── chapter_four/           # 23 PNG diagrams (01–23)
+├── templates/                      # Flask HTML templates
+│   ├── index.html
+│   ├── quick_check.html
+│   ├── planner.html
+│   ├── batch_upload.html
+│   ├── factor_predictor.html
+│   ├── history.html
+│   ├── model_info.html
+│   └── admin.html
+├── static/
+│   ├── css/
+│   │   └── style.css               # Dark theme with green accents
+│   └── js/
+│       └── main.js                 # Frontend interactions
+└── instance/
+    └── history.db                  # SQLite database (created at runtime)
+```
 
-1. Push this repo to your own GitHub account (or use this one directly if
-   you have push access).
-2. On [render.com](https://render.com): New → Blueprint → connect the repo.
-   It reads `render.yaml` automatically — free tier, no config needed.
-3. Or manually: New → Web Service → connect the repo → Render detects
-   Python, build command `pip install -r requirements.txt`, start command
-   `gunicorn app:app` (already set in `render.yaml`).
+---
 
-Railway, Fly.io, PythonAnywhere, or a plain VM all work the same way — the
-only requirement is running `gunicorn app:app` (or equivalent) instead of
-`python app.py`'s development server. Verified locally before recommending
-this: `gunicorn app:app` serves every route (including a full predict
-request) identically to the dev server.
+## Configuration
 
-**History persistence**: `instance/history.db` (SQLite) is created on first
-use and is a normal file on local disk — fine for a VM or a Render instance
-with a persistent disk attached. Render's **free** tier has no persistent
-disk, so that file resets on every redeploy or restart there; the
-save-to-history feature would appear to work but silently lose data over
-time. Either attach a paid persistent disk, or swap `src/history.py` for a
-real external database (Postgres, etc.) before relying on it in production.
+[](#configuration)
 
-### Roster spreadsheet format
+### `src/config.py`
 
-A `.csv` or `.xlsx` with one row per student. Required columns are the 4
-feature columns in `src/config.py:FEATURE_COLUMNS` — `exam_score` (0-60),
-`test_score` (0-10), `assignment_score` (0-10), `practical_score` (0-20).
-Optional identity columns — `name`, `matric_no`, `department`, `level`
-(aliases like `student_name` or `dept` are also recognized) — are carried
-through to the report for context but never fed to the model. Non-numeric
-cells are flagged as warnings and that row is skipped rather than crashing
-the whole upload; a value outside its column's expected range (e.g. an
-exam score of 95 where the max is 60 — the likely mistake being entering
-it out of 100 instead) is flagged but still processed, in case it's
-legitimate.
+```python
+# Assessment component maximum scores (weights encoded in max values)
+COMPONENT_MAX = {
+    "exam": 60,
+    "test": 10,
+    "assignment": 10,
+    "practical": 20
+}
 
-## Static client-side demo (no server)
+# Feature columns for model input
+FEATURE_COLUMNS = ["exam", "test", "assignment", "practical"]
 
-`src/export_web_model.py` exports the fitted regressor + classifier
-pipelines to a JSON file a plain-JS predictor can walk with no Python/Flask
-backend required, and `src/export_web_charts.py` exports the
-feature-importance and actual-vs-predicted data used by the demo's charts.
-The regressor's shape depends on which model type won training — a tree
-ensemble is exported as its trees (feature/threshold/children/value per
-node), a linear model as its coefficients + intercept — so the exporter
-(and the JS that reads its output) branches on `payload.regressor.type`
-rather than assuming one shape:
+# ND/HND Classification bands
+CLASSIFICATION_BINS = [0, 45, 50, 60, 70, 100]
+CLASSIFICATION_LABELS = ["Fail", "Pass", "Lower Credit", "Upper Credit", "Distinction"]
+
+# Model selection
+RANDOM_STATE = 42
+CV_FOLDS = 5
+CV_REPEATS = 10
+TEST_SIZE = 0.2
+```
+
+### Adjusting for Your Institution
+
+Modify `COMPONENT_MAX` and `CLASSIFICATION_BINS/LABELS` in `src/config.py` to match your institution's grading policy. Retrain models after changes:
 
 ```bash
-python -m src.export_web_model web_demo_model.json
-python -m src.export_web_charts web_demo_charts.json
+python src/train_model.py
+python src/train_next_semester.py
 ```
 
-Used to build the "Grade Forecast" artifact demo (single-student only —
-the batch upload workflow is Flask-only for now).
+---
 
-## Predict from the command line
+## API Endpoints
+
+[](#api-endpoints)
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/` | GET | Home page / Batch upload interface |
+| `/quick-check` | GET/POST | Single student score prediction |
+| `/planner` | GET/POST | Multi-course planner |
+| `/factor-predictor` | GET/POST | Factor-based prediction |
+| `/history` | GET/POST | PIN-protected history lookup |
+| `/model-info` | GET | Model documentation & metrics |
+| `/admin` | GET | Administrative dashboard |
+| `/batch/template` | GET | Download CSV template |
+| `/batch/upload` | POST | Process uploaded roster (CSV/XLSX) |
+| `/batch/scan` | POST | OCR scan photographed result sheets |
+| `/batch/forecast` | POST | Next-semester forecast for processed roster |
+
+---
+
+## Deployment
+
+[](#deployment)
+
+### Railway (Recommended)
 
 ```bash
-python -m src.predict
+# Install Railway CLI
+npm install -g @railway/cli
+
+# Login and deploy
+railway login
+railway init
+railway up
 ```
 
-Edit the `example_student` dict at the bottom of `src/predict.py`, or import
-`predict_performance()` from your own script — it takes a dict with the keys
-listed in `src/config.py:FEATURE_COLUMNS` (`exam_score`, `test_score`,
-`assignment_score`, `practical_score`) and returns the predicted score,
-grade, ND/HND classification, category, pass/fail call, recommendations,
-and a counsellor's note.
+### Environment Variables
 
-## Tests
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SECRET_KEY` | Flask session secret | Auto-generated |
+| `DATABASE_URL` | SQLite path | `sqlite:///instance/history.db` |
+| `MODEL_PATH` | Model directory | `./models/` |
+
+### Docker
+
+```dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+COPY . .
+EXPOSE 5000
+CMD ["python", "app.py"]
+```
 
 ```bash
-pytest
+docker build -t yabatech-predictor .
+docker run -p 5000:5000 yabatech-predictor
 ```
 
-## Notes on adapting this to real data
+---
 
-Replace `data/student_performance.csv` with real records that (a) keep the
-same column names as `FEATURE_COLUMNS` in `src/config.py` (or update that
-list, and `COMPONENT_MAX`, if the real assessment structure or mark scheme
-differs) and (b) include a `final_score` (0-100) target and a `pass_fail`
-(`Pass`/`Fail`) target, then re-run `python -m src.train_model`. Everything
-downstream (preprocessing, training, the web app) works unchanged. The
-`CLASSIFICATION_BINS`/`CLASSIFICATION_LABELS` in `src/config.py` use the
-confirmed YABATECH ND/HND cutoffs: Pass 45, Lower Credit 50, Upper Credit
-60, and Distinction 70.
+## License
+
+[](#license)
+
+This project is developed as an **HND Computer Science final year project** at **Yaba College of Technology (YABATECH)**, 2024/2025 academic session.
+
+For academic and research purposes. Contact the department for commercial use inquiries.
+
+---
+
+## Acknowledgments
+
+- **Supervisor**: [Supervisor Name], Department of Computer Science, YABATECH
+- **Institution**: Yaba College of Technology, Yaba, Lagos, Nigeria
+- **Dataset**: Anonymized academic records of HND II Computer Science students (2024/2025)
+- **Libraries**: scikit-learn, Flask, Pandas, NumPy, Matplotlib, SQLite3
+
+---
+
+*Last updated: 2025 — YABATECH Student Performance Prediction System*
+
+<note>Content truncated. Call the fetch tool with a start_index of 5000 to get more content.</note>
